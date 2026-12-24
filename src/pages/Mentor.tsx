@@ -334,8 +334,20 @@ function SlotEditor({ date, slot, item, nowMs, onReview }: { date: string; slot:
 
   const save = async () => {
     if (!f.prompt.trim() && !f.chapter.trim()) return toast('Add a chapter or question text first');
-    await saveItem(date, slot, { ...f, chapter: f.chapter.trim(), prompt: f.prompt.trim(), tag_ref: f.tag === 'none' ? '' : f.tag_ref.trim() }, item?.id);
-    toast(`${slot} saved`);
+    try {
+      const saved = await saveItem(
+        date,
+        slot,
+        { ...f, chapter: f.chapter.trim(), prompt: f.prompt.trim(), tag_ref: f.tag === 'none' ? '' : f.tag_ref.trim() },
+        item?.id,
+      );
+      // read it back: if the row is not really on this phone, say so loudly
+      const check = await db.test_items.get(saved.id);
+      if (!check) return toast(`Could not save ${slot} — storage error`);
+      toast(`${slot} saved ✓`);
+    } catch (e) {
+      toast(`Could not save ${slot}: ${e instanceof Error ? e.message : 'unknown error'}`);
+    }
   };
 
   const st = item ? effectiveStatus(item, nowMs) : null;
