@@ -1,5 +1,7 @@
 import { useEffect, useState, type ButtonHTMLAttributes, type ReactNode } from 'react';
 import { NavLink } from 'react-router-dom';
+import { useLiveQuery } from 'dexie-react-hooks';
+import { db } from '../lib/db';
 import { useAuth } from '../lib/auth';
 import { useI18n, type Lang } from '../lib/i18n';
 import { syncNow, useSyncStatus } from '../lib/sync';
@@ -161,6 +163,14 @@ function SyncDot() {
   );
 }
 
+export function TrophyChip({ points, level }: { points: number; level: string }) {
+  return (
+    <span className="inline-flex items-center gap-1 rounded-full bg-amber-400 px-3 py-1 text-sm font-black text-amber-950">
+      {level} {points}
+    </span>
+  );
+}
+
 export function StreakChip({ days }: { days: number }) {
   const { tr } = useI18n();
   return (
@@ -174,6 +184,11 @@ export function StreakChip({ days }: { days: number }) {
 export function AppShell({ title, role, children, right }: { title: string; role: Role; children: ReactNode; right?: ReactNode }) {
   const { tr } = useI18n();
   const { signOut, me } = useAuth();
+  const openAsks = useLiveQuery(
+    () => db.requests.filter((r) => !r.deleted && !r.resolved && r.author === 'sister').count(),
+    [],
+    0,
+  );
   const nav =
     role === 'sister'
       ? [
@@ -215,7 +230,14 @@ export function AppShell({ title, role, children, right }: { title: string; role
                 `flex min-h-[68px] flex-col items-center justify-center gap-0.5 text-sm font-bold ${isActive ? 'text-indigo-700' : 'text-slate-500'}`
               }
             >
-              <span className="text-2xl leading-none">{n.icon}</span>
+              <span className="relative text-2xl leading-none">
+                {n.icon}
+                {role === 'mentor' && n.to === '/' && openAsks > 0 && (
+                  <span className="absolute -right-2 -top-1 grid h-5 min-w-5 place-items-center rounded-full bg-rose-600 px-1 text-[10px] font-black text-white">
+                    {openAsks}
+                  </span>
+                )}
+              </span>
               {n.label}
             </NavLink>
           ))}

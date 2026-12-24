@@ -3,11 +3,12 @@ import { useLiveQuery } from 'dexie-react-hooks';
 import { db } from '../lib/db';
 import { useAuth } from '../lib/auth';
 import { computeStreak, effectiveStatus, marksInRange, skipSummary, weekGrid, reasonOf, chapterAccuracy } from '../lib/status';
-import { addDays, fmtDayShort, todayIST } from '../lib/time';
-import { copyPlanForward, deleteItem, markItem, saveItem, setDayType } from '../lib/data';
+import { addDays, fmtDayShort, fmtTimeIST, todayIST } from '../lib/time';
+import { copyPlanForward, deleteItem, markItem, replyRequest, resolveRequest, saveItem, setDayType } from '../lib/data';
+import { computeTrophies, POINTS } from '../lib/trophies';
 import { getWebhook, setWebhook, testWebhook } from '../lib/notify';
-import { useAllData, useNow, usePhotoSrc } from '../hooks';
-import { AppShell, Btn, Chip, MarksBadge, Sheet, StatusPill, StreakChip, TAG_LABEL, toast } from '../components/ui';
+import { useAllData, useNow, usePhotoSrcs } from '../hooks';
+import { AppShell, Btn, Chip, MarksBadge, Sheet, StatusPill, StreakChip, TAG_LABEL, TrophyChip, toast } from '../components/ui';
 import { PhotoViewer } from '../components/PhotoViewer';
 import {
   BONUS_SLOTS,
@@ -20,6 +21,7 @@ import {
   TIERS,
   type DayType,
   type MarkTier,
+  type RequestRow,
   type Slot,
   type Subject,
   type TagKind,
@@ -56,7 +58,8 @@ export default function Mentor() {
     [selected],
     [] as TestItem[],
   );
-  const { days, items: all } = useAllData();
+  const { days, items: all, mistakes, requests } = useAllData();
+  const openAsks = requests.filter((r) => !r.deleted && !r.resolved && r.author === 'sister');
   const awaiting = all
     .filter((i) => i.submitted_at && !i.approved && !i.redo)
     .sort((a, b) => (a.date === b.date ? (a.slot > b.slot ? 1 : -1) : a.date < b.date ? -1 : 1));
@@ -66,6 +69,7 @@ export default function Mentor() {
   const bySlot = new Map(dayItems.map((i) => [i.slot, i]));
 
   const streak = computeStreak(today, days, all, now);
+  const trophies = computeTrophies(all, days, mistakes, streak, now);
   const grid = weekGrid(today, days, all, now);
   const weekFrom = addDays(today, -6);
   const weekMarks = marksInRange(all, weekFrom, today);
@@ -73,7 +77,16 @@ export default function Mentor() {
   const dates = [-1, 0, 1, 2, 3, 4, 5].map((n) => addDays(today, n));
 
   return (
-    <AppShell title={`Hi ${me?.name ?? 'Mentor'}`} role="mentor" right={<StreakChip days={streak} />}>
+    <AppShell
+      title={`Hi ${me?.name ?? 'Mentor'}`}
+      role="mentor"
+      right={
+        <div className="flex items-center gap-1.5">
+          <TrophyChip points={trophies.total} level={trophies.level.emoji} />
+          <StreakChip days={streak} />
+        </div>
+      }
+    >
       {/* Awaiting review */}
       <section className="rounded-3xl bg-white p-4 shadow">
         <div className="flex items-center justify-between">
@@ -97,6 +110,40 @@ export default function Mentor() {
             ))}
           </div>
         )}
+      </section>
+
+      {/* Student's notes / requests */}
+      <AskInbox asks={openAsks} all={requests} />
+
+      {/* What the student has been doing */}
+      <ActivityFeed items={all} nowMs={now} />
+
+      {/* Trophy points */}
+      <section className="mt-5 rounded-3xl bg-white p-4 shadow">
+        <div className="flex items-center justify-between">
+          <h2 className="text-lg font-extrabold">Trophy points</h2>
+          <Chip tone={trophies.penalty < 0 ? 'red' : 'green'}>
+            {trophies.level.emoji} {trophies.total} · {trophies.level.name}
+          </Chip>
+        </div>
+        <div className="mt-3 grid grid-cols-5 gap-1.5">
+          {trophies.bySubject.map((t) => (
+            <div key={t.subject} className="rounded-2xl bg-slate-50 p-2 text-center">
+              <p className="truncate text-[10px] font-bold uppercase text-slate-500">{t.subject.split(' ')[0]}</p>
+              <p className={`text-base font-black ${t.points < 0 ? 'text-rose-600' : 'text-slate-800'}`}>{t.points}</p>
+              {t.max > 0 && <p className="text-[10px] font-semibold text-slate-500">{t.scored}/{t.max}</p>}
+            </div>
+          ))}
+        </div>
+        <div className="mt-3 grid grid-cols-2 gap-2 text-sm font-semibold text-slate-600">
+          <p>Marks earned · +{trophies.markPoints}</p>
+          <p>Bonuses · +{trophies.bonusPoints}</p>
+          <p>Revisions · +{trophies.revisionPoints}</p>
+          <p className={trophies.penalty < 0 ? 'text-rose-700' : ''}>Deductions · {trophies.penalty}</p>
+        </div>
+        <p className="mt-3 text-xs text-slate-500">
+          +{POINTS.perMark} per mark · +{POINTS.fullMarks} full marks · {POINTS.missed} when a task is missed, so skipped work pulls the total down.
+        </p>
       </section>
 
       {/* 7-day pre-loader */}
@@ -370,7 +417,7 @@ function SlotEditor({ date, slot, item, nowMs, onReview }: { date: string; slot:
 
 function MarkSheet({ id, onClose }: { id: string; onClose: () => void }) {
   const item = useLiveQuery(() => db.test_items.get(id), [id]) as TestItem | undefined;
-  const photo = usePhotoSrc(id, item?.photo_path);
+  const pages = usePhotoSrcs(id, item?.photo_paths?.length ? item.photo_paths : item?.photo_path ? [item.photo_path] : []);
   const [score, setScore] = useState<number | null>(null);
   const [chips, setChips] = useState<string[]>([]);
   const [comment, setComment] = useState('');
@@ -411,7 +458,7 @@ function MarkSheet({ id, onClose }: { id: string; onClose: () => void }) {
         </div>
       </div>
 
-      <PhotoViewer src={photo} />
+      <PhotoViewer pages={pages} />
 
       <div>
         <p className="mb-2 font-bold">
@@ -472,5 +519,129 @@ function MarkSheet({ id, onClose }: { id: string; onClose: () => void }) {
         </Btn>
       </div>
     </div>
+  );
+}
+
+
+/* ------------------------------------------------------------------ */
+/* Student → mentor notes                                              */
+/* ------------------------------------------------------------------ */
+
+function AskInbox({ asks, all }: { asks: RequestRow[]; all: RequestRow[] }) {
+  const [replyFor, setReplyFor] = useState<string | null>(null);
+  const [text, setText] = useState('');
+  const answered = all.filter((r) => r.author === 'sister' && r.reply).sort((a, b) => (a.updated_at < b.updated_at ? 1 : -1)).slice(0, 3);
+
+  const send = async () => {
+    if (!replyFor || !text.trim()) return toast('Type a reply first');
+    await replyRequest(replyFor, text);
+    setText('');
+    setReplyFor(null);
+    toast('Reply sent ✓');
+  };
+
+  return (
+    <section className="mt-5 rounded-3xl bg-white p-4 shadow">
+      <div className="flex items-center justify-between">
+        <h2 className="text-lg font-extrabold">🙋 Notes from Manjari</h2>
+        <Chip tone={asks.length ? 'red' : 'green'}>{asks.length} open</Chip>
+      </div>
+      {asks.length === 0 ? (
+        <p className="mt-2 text-sm text-slate-500">Nothing waiting. She can send a doubt or a request from her Today page.</p>
+      ) : (
+        <div className="mt-3 grid gap-2">
+          {asks.map((r) => (
+            <div key={r.id} className="rounded-2xl bg-amber-50 p-3">
+              <p className="text-xs font-black uppercase text-amber-800">
+                {r.kind} · {fmtTimeIST(r.updated_at)}
+              </p>
+              <p className="mt-1 text-base font-semibold text-slate-800">{r.body}</p>
+              {replyFor === r.id ? (
+                <div className="mt-2 grid gap-2">
+                  <textarea rows={2} value={text} onChange={(e) => setText(e.target.value)} placeholder="Your reply…" className="w-full rounded-xl border-2 border-slate-300 px-3 py-2" />
+                  <div className="flex gap-2">
+                    <Btn size="sm" onClick={() => void send()}>
+                      Send reply
+                    </Btn>
+                    <Btn size="sm" variant="ghost" onClick={() => { setReplyFor(null); setText(''); }}>
+                      Cancel
+                    </Btn>
+                  </div>
+                </div>
+              ) : (
+                <div className="mt-2 flex flex-wrap gap-2">
+                  <Btn size="sm" onClick={() => setReplyFor(r.id)}>
+                    Reply
+                  </Btn>
+                  <Btn size="sm" variant="outline" onClick={() => void resolveRequest(r.id, true).then(() => toast('Marked done'))}>
+                    Done
+                  </Btn>
+                </div>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
+      {answered.length > 0 && (
+        <div className="mt-3 grid gap-1">
+          {answered.map((r) => (
+            <p key={r.id} className="truncate text-xs text-slate-500">
+              ✅ {r.body} → <span className="font-semibold text-emerald-700">{r.reply}</span>
+            </p>
+          ))}
+        </div>
+      )}
+    </section>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/* Activity feed — what the student actually did                       */
+/* ------------------------------------------------------------------ */
+
+function ActivityFeed({ items, nowMs }: { items: TestItem[]; nowMs: number }) {
+  const events = items
+    .filter((i) => i.submitted_at || i.skip_reason || i.score !== null)
+    .map((i) => {
+      const st = effectiveStatus(i, nowMs);
+      const at = i.score !== null && i.updated_at ? i.updated_at : i.submitted_at ?? i.skip_at ?? i.updated_at;
+      let text = '';
+      let icon = '•';
+      if (i.score !== null) {
+        icon = '✅';
+        text = `${i.slot} ${i.subject} marked ${i.score}/${i.max_marks}`;
+      } else if (i.submitted_at) {
+        icon = '📸';
+        text = `${i.slot} ${i.subject} uploaded${i.photo_paths?.length > 1 ? ` (${i.photo_paths.length} pages)` : ''}`;
+      } else if (i.skip_reason) {
+        icon = '⏭️';
+        text = `${i.slot} ${i.subject} skipped · ${reasonOf(i).replace(/_/g, ' ')}`;
+      } else if (st === 'skipped') {
+        icon = '⌛';
+        text = `${i.slot} ${i.subject} missed the 8 AM window`;
+      }
+      return { id: i.id, icon, text, at, date: i.date };
+    })
+    .sort((a, b) => (a.at < b.at ? 1 : -1))
+    .slice(0, 8);
+
+  return (
+    <section className="mt-5 rounded-3xl bg-white p-4 shadow">
+      <h2 className="text-lg font-extrabold">📋 What she is doing</h2>
+      {events.length === 0 ? (
+        <p className="mt-2 text-sm text-slate-500">No activity yet. Uploads, skips and marks appear here.</p>
+      ) : (
+        <div className="mt-3 grid gap-1.5">
+          {events.map((e) => (
+            <div key={e.id} className="flex items-center justify-between gap-2 rounded-xl bg-slate-50 px-3 py-2">
+              <span className="min-w-0 truncate text-sm font-semibold text-slate-700">
+                {e.icon} {e.text}
+              </span>
+              <span className="shrink-0 text-xs font-bold text-slate-500">{fmtTimeIST(e.at)}</span>
+            </div>
+          ))}
+        </div>
+      )}
+    </section>
   );
 }

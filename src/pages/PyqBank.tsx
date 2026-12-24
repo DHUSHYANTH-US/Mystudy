@@ -4,7 +4,7 @@ import { db } from '../lib/db';
 import { useAuth } from '../lib/auth';
 import { useI18n } from '../lib/i18n';
 import { assignPyqToSlot, deletePdf, deletePyq, openPdf, savePdfImport, savePyq, togglePractice } from '../lib/data';
-import { extractPdfText, splitQuestions } from '../lib/pdf';
+import { splitQuestions } from '../lib/pdf-lite';
 import { todayIST } from '../lib/time';
 import { useNow } from '../hooks';
 import { AppShell, Btn, Chip, Sheet, toast } from '../components/ui';
@@ -280,6 +280,7 @@ function ImportPanel({ onDone }: { onDone: () => void }) {
     setName(f.name.replace(/\.pdf$/i, ''));
     setBusy(true);
     try {
+      const { extractPdfText } = await import('../lib/pdf'); // pdf.js is heavy: load it only when a PDF is imported
       const raw = await extractPdfText(f);
       const qs = splitQuestions(raw);
       setText(qs.join('\n'));

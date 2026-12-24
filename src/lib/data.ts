@@ -1,4 +1,4 @@
-import { db } from './db';
+import { db, photoId } from './db';
 import { supabase } from './supabase';
 import { notify } from './notify';
 import { SAMPLE_PYQ, SAMPLE_TODAY } from './seed';
@@ -10,6 +10,8 @@ import {
   type MistakeEntry,
   type OfflinePdf,
   type PyqQuestion,
+  type RequestKind,
+  type RequestRow,
   type SkipReason,
   type Slot,
   type Subject,
@@ -22,7 +24,7 @@ import {
 
 export const nowIso = () => new Date().toISOString();
 export const newId = () => crypto.randomUUID();
-type TableName = 'day_plans' | 'test_items' | 'pyq_questions' | 'offline_pdfs' | 'mistake_vault';
+type TableName = 'day_plans' | 'test_items' | 'pyq_questions' | 'offline_pdfs' | 'mistake_vault' | 'requests';
 
 export async function putRow(name: TableName, row: Record<string, any>): Promise<any> {
   const r = { ...row, updated_at: nowIso(), dirty: 1 };
@@ -63,6 +65,7 @@ export async function saveItem(date: string, slot: Slot, patch: Partial<TestItem
     tag: 'none',
     tag_ref: '',
     photo_path: null,
+    photo_paths: [],
     submitted_at: null,
     skip_reason: null,
     skip_at: null,
@@ -82,7 +85,7 @@ export async function saveItem(date: string, slot: Slot, patch: Partial<TestItem
 export async function deleteItem(id: string) {
   const item = await db.test_items.get(id);
   if (!item) return;
-  await db.photos.delete(id);
+  await db.photos.where('item_id').equals(id).delete();
   return putRow('test_items', { ...item, deleted: true });
 }
 
@@ -100,14 +103,22 @@ export async function copyPlanForward(fromDate: string, n = 6) {
   }
 }
 
-/** Sister uploads a (already compressed) notebook photo. */
-export async function submitPhoto(itemId: string, blob: Blob, who = 'Sister') {
+/** Sister uploads one or more (already compressed) notebook pages for a task. */
+export async function submitPhotos(itemId: string, blobs: Blob[], who = 'Sister') {
   const item = await db.test_items.get(itemId);
   if (!item) return;
-  await db.photos.put({ id: itemId, blob, path: null });
+  if (!blobs.length) return;
+
+  // replace whatever was there before — a fresh submission is a fresh set of pages
+  await db.photos.where('item_id').equals(itemId).delete();
+  for (let i = 0; i < blobs.length; i++) {
+    await db.photos.put({ id: photoId(itemId, i), item_id: itemId, blob: blobs[i], path: null });
+  }
+
   const row = await putRow('test_items', {
     ...item,
     photo_path: null,
+    photo_paths: [],
     submitted_at: nowIso(),
     skip_reason: null,
     skip_at: null,
@@ -115,8 +126,39 @@ export async function submitPhoto(itemId: string, blob: Blob, who = 'Sister') {
     redo: false,
     approved: false,
   });
-  void notify(`📸 ${who} uploaded ${item.slot} (${item.subject}${item.chapter ? ' · ' + item.chapter : ''}, ${item.max_marks} marks) at ${fmtTimeIST(row.submitted_at)} IST`);
+  const pages = blobs.length > 1 ? ` (${blobs.length} pages)` : '';
+  void notify(`📸 ${who} uploaded ${item.slot} (${item.subject}${item.chapter ? ' · ' + item.chapter : ''}, ${item.max_marks} marks)${pages} at ${fmtTimeIST(row.submitted_at)} IST`);
   return row;
+}
+
+/** Adds more pages to an answer that was already submitted (keeps the original submit time). */
+export async function addPages(itemId: string, blobs: Blob[], who = 'Sister') {
+  const item = await db.test_items.get(itemId);
+  if (!item || !blobs.length) return;
+  const existing = await db.photos.where('item_id').equals(itemId).count();
+  for (let i = 0; i < blobs.length; i++) {
+    await db.photos.put({ id: photoId(itemId, existing + i), item_id: itemId, blob: blobs[i], path: null });
+  }
+  const row = await putRow('test_items', {
+    ...item,
+    submitted_at: item.submitted_at ?? nowIso(),
+    skip_reason: null,
+    skip_at: null,
+    grace_deadline: null,
+  });
+  void notify(`📄 ${who} added ${blobs.length} more page(s) to ${item.slot} (${item.subject}) at ${fmtTimeIST(nowIso())} IST`);
+  return row;
+}
+
+/** Removes one page from an answer (e.g. a blurred photo). */
+export async function deletePage(itemId: string, page: number) {
+  await db.photos.delete(photoId(itemId, page));
+  window.dispatchEvent(new Event('sslc:dirty'));
+}
+
+/** Sister uploads a single (already compressed) notebook photo. */
+export async function submitPhoto(itemId: string, blob: Blob, who = 'Sister') {
+  return submitPhotos(itemId, [blob], who);
 }
 
 /** Sister picks a skip reason. "Need morning time" gets the 08:00 IST grace deadline. */
@@ -281,6 +323,80 @@ export async function openPdf(p: OfflinePdf) {
     }
   }
   return false;
+}
+
+/* -------------------- Auto carry-forward of the plan -------------------- */
+
+const MAIN_SLOT_NAMES = ['Q1', 'Q2', 'Q3', 'Q4'];
+
+/**
+ * If the mentor was busy and never set today's tasks, today inherits the most recent
+ * day that had a plan. Returns the date the plan was copied from (null = nothing to do).
+ */
+export async function autoCarryForward(today: string): Promise<string | null> {
+  const todays = await db.test_items.where('date').equals(today).filter((i) => !i.deleted).toArray();
+  if (todays.some((i) => MAIN_SLOT_NAMES.includes(i.slot))) return null;
+
+  const all = await db.test_items.filter((i) => !i.deleted && i.date < today).toArray();
+  if (!all.length) return null;
+  const latestDate = all.reduce((max, i) => (i.date > max ? i.date : max), '');
+  if (!latestDate) return null;
+
+  const src = all.filter((i) => i.date === latestDate && MAIN_SLOT_NAMES.includes(i.slot));
+  if (!src.length) return null;
+
+  for (const s of src) {
+    await saveItem(today, s.slot, {
+      subject: s.subject,
+      chapter: s.chapter,
+      prompt: s.prompt,
+      max_marks: s.max_marks,
+      tag: s.tag,
+      tag_ref: s.tag_ref,
+    });
+  }
+  return latestDate;
+}
+
+/* --------------------------- Student → mentor box --------------------------- */
+
+export async function createRequest(body: string, kind: RequestKind = 'question'): Promise<RequestRow | undefined> {
+  const text = body.trim();
+  if (!text) return;
+  const row = await putRow('requests', {
+    id: newId(),
+    author: 'sister',
+    kind,
+    body: text,
+    reply: '',
+    resolved: false,
+    resolved_at: null,
+    deleted: false,
+  });
+  void notify(`🙋 Manjari sent a ${kind}: ${text}`);
+  return row as RequestRow;
+}
+
+export async function replyRequest(id: string, reply: string) {
+  const r = (await db.requests.get(id)) as RequestRow | undefined;
+  if (!r) return;
+  const row = await putRow('requests', { ...r, reply: reply.trim(), resolved: reply.trim() ? true : r.resolved, resolved_at: reply.trim() ? nowIso() : r.resolved_at });
+
+  // Ping the student's webhook if one is configured on this phone.
+  if (reply.trim()) void notify(`🧑‍🏫 Mentor replied: ${reply.trim()}`);
+  return row;
+}
+
+export async function resolveRequest(id: string, resolved = true) {
+  const r = (await db.requests.get(id)) as RequestRow | undefined;
+  if (!r) return;
+  return putRow('requests', { ...r, resolved, resolved_at: resolved ? nowIso() : null });
+}
+
+export async function deleteRequest(id: string) {
+  const r = (await db.requests.get(id)) as RequestRow | undefined;
+  if (!r) return;
+  return putRow('requests', { ...r, deleted: true });
 }
 
 /* ----------------------------- Seeding ----------------------------- */

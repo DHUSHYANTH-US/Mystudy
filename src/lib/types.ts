@@ -45,6 +45,8 @@ export interface TestItem {
   tag: TagKind;
   tag_ref: string;
   photo_path: string | null;
+  /** every page of the answer (multi-page uploads); photo_path mirrors the first page */
+  photo_paths: string[];
   submitted_at: string | null;
   skip_reason: SkipReason | null;
   skip_at: string | null;
@@ -84,6 +86,23 @@ export interface OfflinePdf {
   tier: MarkTier;
   size: number;
   storage_path: string | null;
+  deleted: boolean;
+  updated_at: string;
+  dirty?: number;
+}
+
+export const REQUEST_KINDS = ['question', 'request', 'doubt', 'help'] as const;
+export type RequestKind = (typeof REQUEST_KINDS)[number];
+
+/** Student → mentor note ("ma'am, I have a doubt in Ex 6.2"). Synced like every other row. */
+export interface RequestRow {
+  id: string;
+  author: Role;
+  kind: RequestKind;
+  body: string;
+  reply: string;
+  resolved: boolean;
+  resolved_at: string | null;
   deleted: boolean;
   updated_at: string;
   dirty?: number;
