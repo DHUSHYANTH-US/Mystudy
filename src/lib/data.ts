@@ -334,6 +334,10 @@ const MAIN_SLOT_NAMES = ['Q1', 'Q2', 'Q3', 'Q4'];
  * day that had a plan. Returns the date the plan was copied from (null = nothing to do).
  */
 export async function autoCarryForward(today: string): Promise<string | null> {
+  // Never override a day the mentor explicitly marked as a rest / bonus day.
+  const plan = await db.day_plans.get(today);
+  if (plan && plan.day_type !== 'normal') return null;
+
   const todays = await db.test_items.where('date').equals(today).filter((i) => !i.deleted).toArray();
   if (todays.some((i) => MAIN_SLOT_NAMES.includes(i.slot))) return null;
 
