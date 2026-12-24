@@ -115,13 +115,14 @@ async function uploadMedia(): Promise<number> {
       continue;
     }
     try {
-      const path = `${item.date}/${ph.id}.jpg`;
+      const safeId = ph.id.replace(/::/g, '-p'); // keep storage keys URL-safe
+      const path = `${item.date}/${safeId}.jpg`;
       const { error } = await sb.storage.from('answers').upload(path, ph.blob, { upsert: true, contentType: 'image/jpeg' });
       if (error) throw new Error(error.message);
       await db.photos.update(ph.id, { path });
       const item2 = await db.test_items.get(itemId);
       if (item2) {
-        const pages = [...new Set([...(item2.photo_paths ?? []), path])].sort();
+        const pages = [...new Set([...(item2.photo_paths ?? []), path])].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
         await db.test_items.update(itemId, { photo_paths: pages, photo_path: pages[0] ?? null, dirty: 1, updated_at: nowStamp() });
       }
     } catch {
