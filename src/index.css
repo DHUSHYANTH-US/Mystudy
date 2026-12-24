@@ -1,0 +1,9 @@
+@import "tailwindcss";
+
+html { -webkit-tap-highlight-color: transparent; }
+body {
+  font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans Tamil", "Noto Sans", sans-serif;
+  overscroll-behavior-y: none;
+}
+input, textarea, select { font-size: 16px; } /* stops iOS zoom on focus */
+button { cursor: pointer; }
